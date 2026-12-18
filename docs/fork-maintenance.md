@@ -200,7 +200,7 @@ with a group access token (Developer, scopes `api` and `write_repository`) limit
 | Pipeline status | Passed | Pending shows pending; skipped and cancelled show no glyph. A cancelled pipeline reads pending for up to 60 s (cache). Passing and failing were not tested: the sandbox has no runner. |
 | Links | Passed | `/-/work_items/N` and `/-/merge_requests/N`, equal to GitLab's own `web_url`. Comment links use `/-/issues/N#note_…`, which also resolves. |
 | Task from an issue opens a draft merge request | Passed on the second run | The task ran and linked issue 3; publishing pushed `cez/3784f72d` and opened draft merge request 2 on `main`, and a second publish updated it. The first run failed at `git push` on a bad stored token (below). The description names the issue but does not close it. |
-| Clone from the cockpit, fetch, push | **Failed** (clone) | With a snap `glab` the clone fails before it reaches GitLab (below). Push works: publishing pushed the task branch. |
+| Clone from the cockpit, fetch, push | Passed with the official `glab`, **failed** with the snap | With a snap `glab` the clone fails before it reaches GitLab; with the release binary it works (below). Fetch and push work with either. |
 | Expired token shows a readable reason | Passed, with remarks | Simulated with an invalid `GITLAB_TOKEN`. Every route answers `glab: 401 Unauthorized (HTTP 401)` in its payload. Health still says `glab authenticated`, because it reads the config only, and nothing says "run `glab auth login`". |
 | GitHub project behaves as on stock cezar | Passed, read-only | List, thread, checks, statuses, diff, search, review comments and a missing PR on the fork's own checkout. Publishing and merging were not exercised. |
 | Merge is refused on GitLab | Passed | Merge state answers "Merging from cezar is not supported for GitLab merge requests". |
@@ -234,7 +234,13 @@ Two things break, both measured:
 
 Use a `glab` from the distribution package or the release binary on the factory server, not the
 snap. Its configuration is where cezar looks and `glab` is on git's `PATH`, so neither problem
-should occur and `GITLAB_HOST` should not be needed. Not tested here: only the snap was installed.
+should occur.
+
+Tested on 2026-12-18 with the official 1.140.0 release binary first on the cockpit's `PATH` and
+`GLAB_CONFIG_DIR` pointing at the existing sign-in, without `GITLAB_HOST`: the project is
+recognised, `cezar-test` clones from the cockpit, and the clone then fetches and accepts a push
+(rehearsed with `--dry-run`). Not tested: a sign-in in the default `~/.config/glab-cli`, which
+is what makes `GITLAB_HOST` unnecessary on a normal install.
 
 Also seen: when a clone fails, the empty target folder under the projects folder is left behind.
 
