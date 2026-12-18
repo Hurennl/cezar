@@ -213,9 +213,8 @@ pipelines worked, while git sends it as a password and GitLab answered
 Check with `glab auth git-credential get`: the `password=` line must not end in a space. The
 fix is to sign `glab` in again.
 
-The tests left two branches (`cezar-live-ci-run`, `cezar-live-ci-skip`), merge requests 1 and 2,
-three comments and the label `cezar-live-test` in `cezar-test`, and the branch `cez/3784f72d`
-with draft merge request 2 in `cezar-test-main`.
+The test data in `cezar-test` was cleaned up afterwards; its merge requests 1 and 2 remain,
+closed. `cezar-test-main` still has the branch `cez/3784f72d` with draft merge request 2.
 
 ### `glab` installed as a snap
 
