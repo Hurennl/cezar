@@ -1834,7 +1834,7 @@ describe('the unavailable forge state, and forge-flavored copy across the tab', 
 
     await waitFor(() => expect(document.querySelector('[data-slot="gh-header"]')).not.toBeNull())
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('GitLab')
-    expect(document.querySelector('[data-slot="gh-refresh"]')?.getAttribute('title')).toBe('Refresh from GitLab')
+    expect(document.querySelector('[data-slot="gh-refresh"]')?.getAttribute('aria-label')).toBe('Refresh from GitLab')
 
     const tabs = [...document.querySelectorAll('[data-slot="gh-tabs"] a')].map((a) => a.textContent)
     expect(tabs).toEqual(['Issues · 2', 'Merge requests · 1'])

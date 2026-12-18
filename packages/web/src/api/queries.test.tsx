@@ -1587,6 +1587,21 @@ describe('useProjectRepoBase', () => {
     })
     expect(result.current).toEqual({ base: 'https://github.com/o/boot', kind: 'github' })
   })
+
+  it("answers the sidebar's active project, not the boot repo, from outside the scope provider", () => {
+    // The reported defect: a DentalOS task's PR #159 linked to the boot repo's /pull/159.
+    const { result } = renderHook(() => useProjectRepoBase('proj-a'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toEqual({ base: 'https://github.com/o/a', kind: 'github' })
+  })
+
+  it('never hands an active non-boot project without a remote the boot repo', () => {
+    const { result } = renderHook(() => useProjectRepoBase('proj-b'), {
+      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
+    })
+    expect(result.current).toBeUndefined()
+  })
 })
 
 /**
@@ -1692,21 +1707,6 @@ describe('useForgeKind', () => {
     fetchMock.mockReturnValue(new Promise<Response>(() => {}))
     const { result } = renderHook(() => useForgeKind(), { wrapper: mounted('proj-gl', GITLAB_HEALTH) })
     expect(result.current).toBe('gitlab')
-  })
-
-  it("answers the sidebar's active project, not the boot repo, from outside the scope provider", () => {
-    // The reported defect: a DentalOS task's PR #159 linked to the boot repo's /pull/159.
-    const { result } = renderHook(() => useProjectRepoBase('proj-a'), {
-      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
-    })
-    expect(result.current).toBe('https://github.com/o/a')
-  })
-
-  it('never hands an active non-boot project without a remote the boot repo', () => {
-    const { result } = renderHook(() => useProjectRepoBase('proj-b'), {
-      wrapper: mounted(null, { ...HEALTH, bootProject: 'boot-id', repo: { remote: 'git@github.com:o/boot.git' } }, REGISTRY),
-    })
-    expect(result.current).toBeUndefined()
   })
 })
 

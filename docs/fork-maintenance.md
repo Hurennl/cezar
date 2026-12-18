@@ -60,7 +60,7 @@ A file upstream deleted stays deleted, even when the patch had edited it
 
 | Date | Upstream | Notes |
 | --- | --- | --- |
-| 2026-12-17 | `bc5936ed` (383 commits) | 33 conflicted files. Beyond conflict resolution: `forge/cli.ts` routed through the process boundary, the `glab` probe joined upstream's probe cache, `updateExisting` ported into the shared publish prelude, and upstream's new web call sites adapted to `ForgeRepoBase`. |
+| 2026-12-17 | `bc5936ed` (383 commits) | 33 conflicted files. Beyond conflict resolution: `forge/cli.ts` routed through the process boundary, the `glab` probe joined upstream's probe cache, `updateExisting` ported into the shared publish prelude, and upstream's new web call sites adapted to `ForgeRepoBase`. Four cockpit tests then failed only on the merged tree: three expected upstream's old UI (a `Now` nav item, the refresh button's `aria-label`, two tests the merge left in the wrong `describe`), and the manager's merge card needed the project's forge noun because upstream dropped the approval sheet that carried it. |
 
 ## The gate
 
@@ -81,6 +81,22 @@ npm run test:package
 Run one tree at a time. The suite spawns thousands of short-lived processes, and two runs on
 one machine push git-heavy tests past their 5-second limit.
 
+`npm test` takes about 37 minutes on an 8-core Linux machine: the vitest config caps the run at
+two workers, and upstream's CI splits the same suite over up to eight runners. The other five
+commands take a few minutes together.
+
+### Known failures on clean upstream
+
+Measured on 2026-12-18 at `bc5936ed`, Linux, Node 24. Everything else passed, on both trees.
+
+| Test file | Failing | How |
+| --- | --- | --- |
+| `packages/cezar/src/workflows/leftover-processes.test.ts` | 10 of 19, all under `recover() reaps processes left by the previous cezar process` | Timeouts at the 5 s limit (one at 20 s), plus one unhandled `ENOENT` rejection from the same file |
+| `packages/web/src/routes/new-view/goal/goal-checklist-sidebar-item.test.tsx` | 1 of 13, `keeps one non-overlapping title per row at desktop and phone sizes` | Assertion, in 10 ms (headless Chromium layout) |
+
+`worktree-lifecycle.test.ts`, which the GitLab pull request authors reported failing on upstream,
+passed here.
+
 On macOS, enable the terminal under System Settings → Privacy & Security → Developer Tools and
 restart it. Without that, Gatekeeper scans every freshly written fake `gh`/`glab` script and the
 suite times out throughout (measured: 40 new scripts took 27 s before, 1 s after).
@@ -97,14 +113,49 @@ Keep a test for each. They are what breaks when `glab` or GitLab changes.
 - GitLab does not bump `updated_at` on every label change.
 - Collapsed and generated-file diffs come back empty and must be marked truncated.
 
-Known gaps, by design: no merge button on GitLab, no GitLab-event automations, no sub-path
-GitLab instances, and the comment/update workflow nodes refuse on GitLab. Review threads and
-review drafts are GitHub-only.
+Known gaps, by design: no GitLab-event automations, no sub-path GitLab instances, and the
+comment/update workflow nodes refuse on GitLab. Review threads and review drafts are GitHub-only.
+
+A merge request cannot be merged from the cockpit. The GitLab driver has no `mergePR` and no
+`prMergeState`, so the forge tab shows no merge box, `POST …/github/prs/:n/merge` answers 409
+"Merging from cezar is not supported for GitLab merge requests", and a manager's merge approval
+answers 409 "GitHub merge is unavailable." Merge in GitLab, or let an agent run `glab mr merge`.
+
+Smaller gaps found in the 2026-12 merge, not fixed (each would be a change beyond the patch):
+
+- The manager's merge card says "Merge request" in its facts, but its header and warning text
+  still say "pull request", and its refusal on GitLab is worded for GitHub.
+- Upstream's `add-project-menu.tsx`, `first-run.tsx` and `project-switcher.tsx` say
+  "Clone from GitHub…".
+- `buildCheckEnv` drops credential-shaped names, so `GITLAB_TOKEN` does not reach workflow check
+  commands. `glab`'s own config-file sign-in still works.
+
+## What the patch changes for GitHub projects
+
+GitHub must behave as on stock cezar. These differences come with the patch itself and are the
+complete list found by reading `git diff upstream/main` for the GitHub driver and for every
+upstream test the fork modifies:
+
+- A failed `gh` call reports the line `gh` printed, where stock cezar sometimes showed Node's
+  "Command failed: gh …" line. The issue and pull request list also reports `gh`'s own error
+  when the repository lookup fails.
+- Opening an issue or pull request number that is not in the open list now asks the forge for
+  it and shows "Loading", "Could not load" or "GitHub did not return issue #N". Stock cezar
+  showed "Search for N above" without a request.
+- With no forge remote, the tools note says "No GitHub or GitLab remote detected".
+- A `gitlab.com` remote, or a host `glab` knows, is a GitLab project. On stock cezar it had no
+  forge.
+- `automations/store.test.ts` differs from upstream in the test only (a clock fix carried by the
+  GitLab branch). The code under test is upstream's.
 
 ## Live verification
 
 Before tagging, check against the real instance. The owner signs `glab` in themselves
 (`glab auth login --hostname <host>`); a token never goes into a conversation or a file.
+
+Status for the 2026-12 merge: **not run.** The firewall of `gitlab.huren-dev.nl` blocks the
+workstation the merge was made on. It runs on the factory server, from a build of `gitlab/main`,
+before the first tag.
 
 1. `glab auth status` shows the host; the cockpit's health shows GitLab as available.
 2. Issues and merge requests list, open, search and paginate, in a root project and in a subgroup project.
@@ -114,6 +165,14 @@ Before tagging, check against the real instance. The owner signs `glab` in thems
 6. A missing merge request answers 404, not an empty page.
 7. The merge button says merging is not supported.
 8. A GitHub project on the same cockpit still lists, publishes and merges.
+9. Pipeline status shows on merge requests; a canceled or skipped pipeline does not stay pending.
+10. An issue thread and a merge request thread load in full.
+11. A private project clones from the cockpit, then fetches and pushes.
+12. With an expired token the cockpit shows a readable reason.
+13. `glab api projects/<missing>`: note the exit code and where the error goes. The driver's
+    test models exit code 1 with the error on stderr; another team reported exit code 0. Add a
+    test for what the instance really does.
+14. Review threads and review comments on a merge request degrade with a reason, not an error.
 
 ## Tagging and building
 
@@ -123,6 +182,31 @@ Never use a bare `v*` tag: upstream's release workflows trigger on those.
 
 The package keeps upstream's name and version (`@open-mercato/cezar`), so the tag is the only
 record of which fork build a server runs.
+
+```bash
+git switch gitlab/main && git pull --ff-only
+git tag -a factory-0.22.0-gitlab.1 -m "upstream bc5936ed + GitLab patch"
+git push origin factory-0.22.0-gitlab.1          # GitHub
+git push factory factory-0.22.0-gitlab.1         # company GitLab mirror
+```
+
+`factory` is a second remote pointing at the mirror repository in the company GitLab
+(`git remote add factory <url>`). Its location is not decided yet. Push the branch there too
+(`git push factory gitlab/main`), so the server can clone from the mirror alone. Never move or
+delete a pushed tag: a fix is a new tag with the next number.
+
+## Rolling a release out
+
+The commands live in the factory repository (handoff 2). The order is fixed:
+
+1. Build the new tag in a fresh checkout beside the running one, so the old build stays intact.
+2. Switch one user's cockpit to it and restart that one service. That user runs the live
+   verification list above.
+3. Switch the other users.
+4. Rollback is the same step with the previous tag: check it out, `npm ci && npm run build`,
+   restart. cezar migrates config files only, forward and additively, and never run state, so
+   an older build should read what a newer one wrote. That is by design, not tested here: try
+   the rollback once on the first user before relying on it.
 
 ## Installing on a server
 
@@ -140,8 +224,21 @@ The installer pins the systemd unit to the code it was launched from, by absolut
 (`serviceExecStart` in `server-install/platforms/ubuntu-vps.ts`). So:
 
 - **Never launch `server-install` through `npx`.** The unit then becomes
-  `npx --yes cezar-cli`, which is upstream's published package, refetched on restart.
-- Check after install: `systemctl show <unit> -p ExecStart` must point into the checkout.
+  `npx --yes cezar-cli`, which is upstream's published package; `server-deploy` clears its npx
+  cache so the next start fetches upstream's latest.
+- Check after install: `systemctl --user show cezar.service -p ExecStart` (without `--user` for
+  a system unit) must read `<node> <checkout>/packages/cezar/dist/index.js serve …`.
+- Run it as the user who will own the cockpit, never as root. The unit is that user's own
+  (`~/.config/systemd/user/cezar.service`, install state in `~/.cezar/server.json`), so each
+  developer's cockpit is a separate install under their own account.
+- The unit file is rewritten by the installer. Put extra environment in a drop-in instead
+  (`systemctl --user edit cezar.service`), for example the switches in the table below.
+- Moving or deleting the checkout breaks the unit, because the path is absolute. To change
+  version, build the new tag in the same directory, or re-run `server-install --reconfigure
+  autostart` from the new one.
+
+Not run yet on a server: these commands were read from `index.ts` and
+`server-install/platforms/ubuntu-vps.ts`. Check them on the first install.
 
 Upgrade:
 
@@ -162,9 +259,12 @@ A checkout or `npm -g` install cannot update itself: the cockpit's update route 
 
 | Path | Risk | What to do |
 | --- | --- | --- |
-| `cezar update`, `cezar install`, `cezar link --use` in a shell | Installs upstream's npm package into `~/.cezar/versions` | Do not run them on the server. They have no off-switch. |
+| Update dialog in the cockpit (`POST /workspace/self-update/apply`, also "when idle") | None on a checkout or `npm -g` install: both refuse before anything is downloaded | Nothing to do. It would work on a managed install under `~/.cezar/versions`, so never create one. |
+| `cezar update`, `cezar install`, `cezar link --use` in a shell | Installs upstream's npm package into `~/.cezar/versions` and puts a `cezar` launcher on `PATH` | Do not run them on the server. They have no off-switch. The service is unaffected, since its unit names the checkout by absolute path, but a `cezar` typed in a shell would then be upstream's. |
 | Installer launched through `npx` | Unit runs upstream | See above. |
-| Version lookup at boot (`registry.npmjs.org`) | None to the code. The cockpit may advertise an upstream version as newer. | No off-switch. Ignore the chip. |
+| `cezar server-deploy` | None on a checkout unit: it restarts the service and verifies the new process. It downloads nothing. | Run it from the checkout, after building the new tag. |
+| `npm ci` during an upgrade | Installs the dependencies the tag's lockfile pins | Expected. It needs the npm registry. |
+| Version lookup at boot (`registry.npmjs.org`) | None to the code. The log and the cockpit may advertise an upstream version as newer, with the hint `npx …@latest`. | No off-switch. Do not follow the hint. |
 | Open Mercato skills update | Changes skill files, not cezar | `CEZ_SKILLS_AUTO_UPDATE=0` |
 | Agent CLI version check | Read-only | `CEZ_AGENT_VERSION_CHECK=0` |
 | Star count | Read-only | `CEZ_NO_BANNER=1` |
@@ -177,6 +277,7 @@ Hosted-mode facts the rollout relies on, checked on this branch:
   `.ai/cezar/config.json` is tracked by git.
 - A Claude Code step runs with an allowed-tools list and denies the rest without asking. The
   default is Read, Edit, Write, Grep, Glob and unrestricted Bash; a workflow step can set its own.
+  (`--permission-mode dontAsk`; `CEZ_APPROVAL_GATE=1` changes it to `acceptEdits`.)
 - The browser terminal is off unless `CEZ_TERMINAL=1`.
 - With `--external-proxy` cezar has no login of its own. The proxy must authenticate.
 - The proxy must forward the original `Host`, port included. Otherwise every mutating request

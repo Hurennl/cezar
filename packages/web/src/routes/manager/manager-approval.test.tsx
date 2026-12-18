@@ -181,12 +181,14 @@ describe('ActionCard', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('uses GitLab merge-request wording and links in the approval sheet', () => {
+  // Upstream's one-click merge card has no approval sheet, so the card itself carries both.
+  it('uses GitLab merge-request wording and links on the merge card', () => {
     renderCard(actionMessage(1, { action: merge }), vi.fn(), undefined, undefined, undefined, 'gitlab')
-    approve()
-    const sheet = within(screen.getByRole('dialog', { name: 'Merge this merge request?' }))
-    expect(sheet.getByText('Merge request')).toBeTruthy()
-    expect(sheet.getByRole('link', { name: '#12' }).getAttribute('href')).toBe('https://gitlab.local/group/alpha/-/merge_requests/12')
+    const card = within(screen.getByRole('region', { name: 'Merge #12 — Fix the thing' }))
+    expect(card.getByText('Merge request')).toBeTruthy()
+    expect(card.queryByText('Pull request')).toBeNull()
+    const chip = card.getAllByRole('link').find((link) => link.getAttribute('data-slot') === 'pr-chip')
+    expect(chip?.getAttribute('href')).toBe('https://gitlab.local/group/alpha/-/merge_requests/12')
   })
 
   it('merges with the selected method on the first click', () => {

@@ -172,11 +172,14 @@ const CARD_ICON: Record<string, LucideIcon | undefined> = {
 /** The card's pinned facts (design, Proposal 10): the PR as the tables' chip, the head sha with
  *  what pinning means. The sheet keeps `ActionFacts`, where the link is what a reader checks. */
 function CardFacts({ action, projectName, origin, observedMerge }: { action: ManagerActionRequest; projectName: string | undefined; origin: ManagerOrigin; observedMerge: boolean }) {
+  // Hooks first: the merge card names its project's own forge noun (GitHub reads as before).
+  const projects = useProjects().data?.projects
   if (action.type === 'merge-pr') {
+    const forge = projects?.find((entry) => entry.id === action.projectId)?.forge
     return (
       <>
         <Fact label="Project">{projectName ?? action.projectId}</Fact>
-        <Fact label="Pull request">
+        <Fact label={forgePrNoun(forge, { capitalized: true })}>
           {/* The chat's own chip: without the URL it painted an inert span. */}
           <MarkerReference kind="PR" projectId={action.projectId} number={action.number} {...(action.title ? { title: action.title } : {})} />
           {action.title ? <span className="ml-1.5">{action.title}</span> : null}

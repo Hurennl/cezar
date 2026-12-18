@@ -231,6 +231,7 @@ describe('resolveForgeNavItem / resolveForgeNavItems', () => {
     const items = visibleNavItems({ forge: true, inbox: true, automations: true })
     const resolved = resolveForgeNavItems(items, 'gitlab')
     expect(resolved.map((item) => item.label)).toEqual([
+      'Now',
       'Tasks',
       'Inbox',
       'Git',
