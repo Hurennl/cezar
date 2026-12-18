@@ -169,21 +169,23 @@ with a group access token (Developer, scopes `api` and `write_repository`) limit
 | Issue and merge request threads load | Passed | Comments and a label event. Not tested past 100 notes. |
 | Pipeline status | Passed | Pending shows pending; skipped and cancelled show no glyph. A cancelled pipeline reads pending for up to 60 s (cache). Passing and failing were not tested: the sandbox has no runner. |
 | Links | Passed | `/-/work_items/N` and `/-/merge_requests/N`, equal to GitLab's own `web_url`. Comment links use `/-/issues/N#note_…`, which also resolves. |
-| Task from an issue opens a draft merge request | **Failed** | The task ran and linked issue 3. Publishing stopped at `git push`: GitLab answered `HTTP Basic: Access denied`. |
-| Clone from the cockpit, fetch, push | **Failed** | Same refusal, and with a snap `glab` the clone never gets that far (below). |
+| Task from an issue opens a draft merge request | Passed on the second run | The task ran and linked issue 3; publishing pushed `cez/3784f72d` and opened draft merge request 2 on `main`, and a second publish updated it. The first run failed at `git push` on a bad stored token (below). The description names the issue but does not close it. |
+| Clone from the cockpit, fetch, push | **Failed** (clone) | With a snap `glab` the clone fails before it reaches GitLab (below). Push works: publishing pushed the task branch. |
 | Expired token shows a readable reason | Passed, with remarks | Simulated with an invalid `GITLAB_TOKEN`. Every route answers `glab: 401 Unauthorized (HTTP 401)` in its payload. Health still says `glab authenticated`, because it reads the config only, and nothing says "run `glab auth login`". |
 | GitHub project behaves as on stock cezar | Passed, read-only | List, thread, checks, statuses, diff, search, review comments and a missing PR on the fork's own checkout. Publishing and merging were not exercised. |
 | Merge is refused on GitLab | Passed | Merge state answers "Merging from cezar is not supported for GitLab merge requests". |
 | Review comments degrade | Passed, with a remark | Answers `available: false`, but the reason is `gh`'s "none of the git remotes … point to a known GitHub host". |
 
-Git over HTTPS is the open problem. The token works for the API and GitLab rejects the same
-token as a git password: `git ls-remote`, `git push` and a direct request to
-`…/info/refs?service=git-upload-pack` all answer 401. The scopes should allow it, so this needs
-a GitLab administrator (correlation id of one refusal: `01MA4AC66Q8AR7ZYRZN603NF5G`). Until it
-is solved, no cockpit can clone, fetch or publish over HTTPS with such a token.
+A token stored with a trailing space breaks git and nothing else. The first run failed on
+this: `glab` sends the token in a header, where the space is ignored, so lists, threads and
+pipelines worked, while git sends it as a password and GitLab answered
+`HTTP Basic: Access denied` to every clone, fetch and push. GitLab's own records were healthy.
+Check with `glab auth git-credential get`: the `password=` line must not end in a space. The
+fix is to sign `glab` in again.
 
 The tests left two branches (`cezar-live-ci-run`, `cezar-live-ci-skip`), merge requests 1 and 2,
-three comments and the label `cezar-live-test` in `cezar-test`.
+three comments and the label `cezar-live-test` in `cezar-test`, and the branch `cez/3784f72d`
+with draft merge request 2 in `cezar-test-main`.
 
 ### `glab` installed as a snap
 
