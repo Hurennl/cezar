@@ -105,7 +105,10 @@ suite times out throughout (measured: 40 new scripts took 27 s before, 1 s after
 
 Keep a test for each. They are what breaks when `glab` or GitLab changes.
 
-- `glab api` reports HTTP 404 on stderr; do not rely on the exit code alone.
+- `glab api` reports HTTP 404 on stderr. Measured on 2026-12-18 with glab 1.140.0 against
+  GitLab 19.6.4: exit code 1, `glab: 404 Project Not Found (HTTP 404)` on stderr, the JSON body
+  on stdout. That is what the driver's tests model; another team's report of exit code 0 did
+  not reproduce.
 - `glab api --paginate` emits one JSON array per page, not one array. The driver pages
   explicitly (`?per_page=&page=`) instead.
 - `state=closed` on merge requests excludes merged ones.
@@ -153,9 +156,56 @@ upstream test the fork modifies:
 Before tagging, check against the real instance. The owner signs `glab` in themselves
 (`glab auth login --hostname <host>`); a token never goes into a conversation or a file.
 
-Status for the 2026-12 merge: **not run.** The firewall of `gitlab.huren-dev.nl` blocks the
-workstation the merge was made on. It runs on the factory server, from a build of `gitlab/main`,
-before the first tag.
+### Result for the 2026-12 merge
+
+Run on 2026-12-18 from a workstation, build `4be39349`, glab 1.140.0 (snap), GitLab 19.6.4-ee,
+with a group access token (Developer, scopes `api` and `write_repository`) limited to
+`huren.nl/factory-sandbox`. Projects: `cezar-test-main` and `cezar-test`, both two groups deep.
+
+| Item | Result | Notes |
+| --- | --- | --- |
+| Project recognised, health reports `gitlab` | Passed | Only with `GITLAB_HOST` set, see the snap section. `forge.available` appears a few seconds after boot. |
+| Issues and merge requests list, in a subgroup | Passed | Search by text and by number too. |
+| Issue and merge request threads load | Passed | Comments and a label event. Not tested past 100 notes. |
+| Pipeline status | Passed | Pending shows pending; skipped and cancelled show no glyph. A cancelled pipeline reads pending for up to 60 s (cache). Passing and failing were not tested: the sandbox has no runner. |
+| Links | Passed | `/-/work_items/N` and `/-/merge_requests/N`, equal to GitLab's own `web_url`. Comment links use `/-/issues/N#note_…`, which also resolves. |
+| Task from an issue opens a draft merge request | **Failed** | The task ran and linked issue 3. Publishing stopped at `git push`: GitLab answered `HTTP Basic: Access denied`. |
+| Clone from the cockpit, fetch, push | **Failed** | Same refusal, and with a snap `glab` the clone never gets that far (below). |
+| Expired token shows a readable reason | Passed, with remarks | Simulated with an invalid `GITLAB_TOKEN`. Every route answers `glab: 401 Unauthorized (HTTP 401)` in its payload. Health still says `glab authenticated`, because it reads the config only, and nothing says "run `glab auth login`". |
+| GitHub project behaves as on stock cezar | Passed, read-only | List, thread, checks, statuses, diff, search, review comments and a missing PR on the fork's own checkout. Publishing and merging were not exercised. |
+| Merge is refused on GitLab | Passed | Merge state answers "Merging from cezar is not supported for GitLab merge requests". |
+| Review comments degrade | Passed, with a remark | Answers `available: false`, but the reason is `gh`'s "none of the git remotes … point to a known GitHub host". |
+
+Git over HTTPS is the open problem. The token works for the API and GitLab rejects the same
+token as a git password: `git ls-remote`, `git push` and a direct request to
+`…/info/refs?service=git-upload-pack` all answer 401. The scopes should allow it, so this needs
+a GitLab administrator (correlation id of one refusal: `01MA4AC66Q8AR7ZYRZN603NF5G`). Until it
+is solved, no cockpit can clone, fetch or publish over HTTPS with such a token.
+
+The tests left two branches (`cezar-live-ci-run`, `cezar-live-ci-skip`), merge requests 1 and 2,
+three comments and the label `cezar-live-test` in `cezar-test`.
+
+### `glab` installed as a snap
+
+Two things break, both measured:
+
+1. **cezar does not see the GitLab host.** The snap keeps its configuration in
+   `~/snap/glab/current/.config/glab-cli/config.yml`. `gitlab-hosts.ts` reads `GLAB_CONFIG_DIR`,
+   then `$XDG_CONFIG_HOME/glab-cli`, then `~/.config/glab-cli`, so a self-managed host is
+   unknown and health reports `forge: null`. Starting cezar with
+   `GITLAB_HOST=gitlab.huren-dev.nl` is enough for everything that goes through the API:
+   detection, lists, threads, pipelines, diffs, search. Do not set `GLAB_CONFIG_DIR` to the
+   snap path as a fix without testing it: the snap's own `glab` may resolve it differently.
+2. **Cloning from the cockpit fails.** The cockpit clones with `glab repo clone`. Inside the
+   snap, git is the snap's own and `glab` is not on its `PATH`, so the credential helper
+   `glab auth git-credential` fails with `glab: not found`. `GITLAB_HOST` does not help. The
+   route answers HTTP 500 with the raw multi-line output.
+
+Use a `glab` from the distribution package or the release binary on the factory server, not the
+snap. Its configuration is where cezar looks and `glab` is on git's `PATH`, so neither problem
+should occur and `GITLAB_HOST` should not be needed. Not tested here: only the snap was installed.
+
+Also seen: when a clone fails, the empty target folder under the projects folder is left behind.
 
 1. `glab auth status` shows the host; the cockpit's health shows GitLab as available.
 2. Issues and merge requests list, open, search and paginate, in a root project and in a subgroup project.
