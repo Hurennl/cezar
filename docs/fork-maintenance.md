@@ -133,6 +133,36 @@ Smaller gaps found in the 2026-12 merge, not fixed (each would be a change beyon
 - `buildCheckEnv` drops credential-shaped names, so `GITLAB_TOKEN` does not reach workflow check
   commands. `glab`'s own config-file sign-in still works.
 
+## What GitHub has and GitLab lacks
+
+Found by reading the code on `e8f04f8e6`, 2026-12-18. A survey, not an audit: only the rows
+marked "seen live" were exercised. Every row is a change beyond the patch.
+
+| Area | On GitHub | On GitLab |
+| --- | --- | --- |
+| Merging | Merge box; manager merge with approval or automatically | Refused with a clear message (seen live) |
+| New commits since the merge box was read | `commitsSince` | Absent |
+| Review comments | Inline review threads load; a review can be published | `available: false`, with a reason written for `gh` (seen live) |
+| Workflow steps that write to the forge | Comment on a pull request, update one, comment on an issue | Each fails the step (`gitlabUnsupported` in `workflows/run.ts`) |
+| Event automations | Tasks started by issue and pull request events, `pr-head` checkouts | GitHub only by design (`githubAutomationsBlocker`, spec Q4) |
+| Dashboard's recently created items | `recentCreated` | Absent |
+| Creating a project | From a template; publishing a local repository to GitHub | GitHub only |
+| Sign-in from the cockpit | The `gh` device flow | None; `glab auth login` in a terminal |
+| Token fallback | `GITHUB_TOKEN` when `gh` is not signed in | None by design |
+| Closing the issue | Not checked | The draft merge request names its issue but does not close it (seen live) |
+
+Not checked on a GitLab project: the pull request review workflow, whose prompts tell the agent
+to use `gh pr view`, and `cez impact evidence`.
+
+Archived-task deletion is safe on GitLab but never tidies. `hasOpenPr` asks `gh`, which cannot
+answer in a GitLab checkout, so a task that opened a merge request keeps its local branch for
+good ("pull request state unknown"), merged or not. A task without one loses its local branch
+only when every commit is pushed or merged. Remote branches are never touched.
+
+The Open Mercato skills do not use cezar's merge. They name tracker operations, and their
+GitLab descriptor (`trackers/gitlab.md` in `open-mercato/skills`, read at `7af17b8`) implements
+**merge-pr** itself through `glab api`. Read, not run here.
+
 ## What the patch changes for GitHub projects
 
 GitHub must behave as on stock cezar. These differences come with the patch itself and are the
