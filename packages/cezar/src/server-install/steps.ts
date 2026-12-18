@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawnScript } from '../core/process-launch.ts';
 import { randomInt } from 'node:crypto';
 import { isRunnerId } from '../core/agent-runner.ts';
+import { AGENT_RECIPES } from '../core/agent-install.ts';
 import { detectEnvironment, type BackendCheck } from '../core/backend-detect.ts';
 import {
   CANCEL,
@@ -23,7 +24,7 @@ export const defaultRunner: Runner = {
   capture(program, args, opts) {
     // spawn (not execFile) so a secret can be fed via stdin instead of argv.
     return new Promise((resolve) => {
-      const child = spawn(program, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawnScript(program, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       child.stdout?.on('data', (d) => (stdout += String(d)));
@@ -42,7 +43,7 @@ export const defaultRunner: Runner = {
       // With `input`, stdin is piped (sudo still prompts on /dev/tty, not stdin).
       // `env` adds variables for in-child `$VAR` expansion — the other secret
       // channel besides stdin that keeps values out of argv.
-      const child = spawn(program, args, {
+      const child = spawnScript(program, args, {
         stdio: [opts?.input != null ? 'pipe' : 'inherit', 'inherit', 'inherit'],
         env: opts?.env ? { ...process.env, ...opts.env } : undefined,
       });
@@ -340,11 +341,10 @@ export function depCheckStep(opts: DepStepOpts = {}): InstallStep {
   };
 }
 
-const NPM_GLOBAL: Record<string, string> = {
-  claude: '@anthropic-ai/claude-code',
-  codex: '@openai/codex',
-  gemini: '@google/gemini-cli',
-};
+/** The agents this wizard installs with `npm -g`; the package names come from the one recipe table. */
+const NPM_GLOBAL: Record<string, string> = Object.fromEntries(
+  Object.values(AGENT_RECIPES).flatMap((recipe) => (recipe.serverInstall && recipe.npmPackage ? [[recipe.provider, recipe.npmPackage]] : [])),
+);
 
 /**
  * D6 (spec 2026-08-10-forge-provider-adapters): `glab` is not in every distro's apt archive
@@ -436,22 +436,16 @@ async function installViaNpmOrNote(ctx: InstallContext, name: string, sudo: bool
 }
 
 function removeHintFor(name: string): string {
-  const npm: Record<string, string> = {
-    claude: 'npm rm -g @anthropic-ai/claude-code',
-    codex: 'npm rm -g @openai/codex',
-  };
+  const npm = NPM_GLOBAL[name] ? `npm rm -g ${NPM_GLOBAL[name]}` : undefined;
   if (name === 'gh') return 'sudo apt-get remove -y gh';
   if (name === 'glab') return 'sudo apt-get remove -y glab';
-  return npm[name] ?? `# remove ${name} manually`;
+  return npm ?? `# remove ${name} manually`;
 }
 
 /** macOS-flavored removal hints (brew instead of apt). */
 export function brewRemoveHint(name: string): string {
-  const npm: Record<string, string> = {
-    claude: 'npm rm -g @anthropic-ai/claude-code',
-    codex: 'npm rm -g @openai/codex',
-  };
+  const npm = NPM_GLOBAL[name] ? `npm rm -g ${NPM_GLOBAL[name]}` : undefined;
   if (name === 'gh') return 'brew uninstall gh';
   if (name === 'glab') return 'brew uninstall glab';
-  return npm[name] ?? `# remove ${name} manually`;
+  return npm ?? `# remove ${name} manually`;
 }

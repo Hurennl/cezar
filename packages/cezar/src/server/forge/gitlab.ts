@@ -1319,7 +1319,9 @@ async function existingGitlabMr(worktree: string, branch: string, base: string |
 async function createGitlabDraftMr(repoRoot: string, parsed: ParsedRemote, input: DraftPrInput): Promise<DraftPrOutcome> {
   const prelude = await preparePublish(input);
   if (prelude.kind === 'error') return { ok: false, error: prelude.error };
+  if (prelude.kind === 'updated') return { ok: true, url: prelude.url, dryRun: false, updated: true };
   if (prelude.kind === 'dryRun') {
+    if (prelude.existing) return { ok: true, url: prelude.existing, dryRun: true, updated: true };
     const base = gitlabWebBase(repoRoot, parsed) ?? 'https://gitlab.com/demo/demo';
     return { ok: true, url: `${base}/-/merge_requests/777`, dryRun: true };
   }

@@ -46,24 +46,47 @@ export function managerAgeLabel(createdAt: string, now: number): '0' | '1-6' | '
   return '30+';
 }
 
-export const MANAGER_SETTING_FIELDS = ['watch', 'runner', 'model', 'notify', 'projects', 'jobs', 'persona'] as const;
+export const MANAGER_SETTING_FIELDS = ['watch', 'runner', 'model', 'notify', 'projects', 'jobs', 'persona', 'connectors', 'confirm'] as const;
 export type ManagerSettingField = (typeof MANAGER_SETTING_FIELDS)[number];
 
-const FIELD_OF: Record<keyof UpdateManagerInput, ManagerSettingField> = {
+// Quick prompts have no label: the server enforces a closed set, and they are not a turn setting.
+// Neither does the active toggle: it is not a stored setting (spec 2026-11-19-manager-deactivate).
+// Nor a dismissed hint: it is the new view's state, not a setting.
+const FIELD_OF: Record<Exclude<keyof UpdateManagerInput, 'quickPrompts' | 'clearBashDenials' | 'active' | 'catchUp' | 'switchToPrimary' | 'hints' | 'closed'>, ManagerSettingField> = {
   cronMinutes: 'watch',
   runner: 'runner',
+  // The agent chain is the manager's agent choice: the same closed label.
+  backups: 'runner',
+  failback: 'runner',
+  projectBranches: 'projects',
+  taskBusyAt: 'runner',
+  taskLimitSwitch: 'runner',
+  taskRunner: 'runner',
+  taskAgents: 'runner',
   agentProfile: 'runner',
   model: 'model',
   effort: 'model',
   notify: 'notify',
+  notifyMode: 'notify',
+  // How the manager hears about its tasks: the same decision as its cadence, no new label.
+  followUp: 'watch',
   projects: 'projects',
   access: 'projects',
   projectAccess: 'projects',
+  cancelAnyTask: 'projects',
+  // What the manager may reach, like its project access.
+  bashAllow: 'projects',
   jobs: 'jobs',
   name: 'persona',
   avatar: 'persona',
   mascot: 'persona',
   instructions: 'persona',
+  connectors: 'connectors',
+  confirm: 'confirm',
+  mergeProposals: 'confirm',
+  mergeWithoutReview: 'confirm',
+  mergeWaitForChecks: 'confirm',
+  autonomy: 'confirm',
 };
 
 /** The groups whose stored value really changed — a save that repeats a value counts nothing. */
@@ -79,8 +102,21 @@ export function changedSettingFields(before: Manager, after: Manager): ManagerSe
   return MANAGER_SETTING_FIELDS.filter((field) => changed.has(field));
 }
 
-export function managerActionLabel(action: Pick<ManagerActionRequest, 'type'>): 'merge' | 'automation' | 'job' {
-  return action.type === 'merge-pr' ? 'merge' : action.type === 'enable-automation' ? 'automation' : 'job';
+/** `split` has no label yet: the labels are a closed set the telemetry server enforces, so it is not sent. */
+const ACTION_LABEL: Record<ManagerActionRequest['type'], 'merge' | 'automation' | 'job' | 'connector' | undefined> = {
+  'merge-pr': 'merge',
+  'enable-automation': 'automation',
+  'add-job': 'job',
+  'connector-call': 'connector',
+  split: undefined,
+  'goal-proposal': undefined,
+  handoff: undefined,
+  'complete-goal': undefined,
+  'cleanup-goals': undefined,
+};
+
+export function managerActionLabel(action: Pick<ManagerActionRequest, 'type'>): 'merge' | 'automation' | 'job' | 'connector' | undefined {
+  return ACTION_LABEL[action.type];
 }
 
 export function managerWorkflowLabel(workflow: string | undefined): 'builtin' | 'custom' {

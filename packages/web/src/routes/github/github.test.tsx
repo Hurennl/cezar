@@ -45,6 +45,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => resetToasts())
   cleanup()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -101,6 +102,21 @@ const GITHUB: GithubData = {
   prs: [PR_137],
 }
 
+function mergeStateResponse(status: 'ready' | 'queued' | 'merged' | 'closed' | 'ejected') {
+  const terminal = status === 'merged' || status === 'closed'
+  return jsonResponse({
+    available: true,
+    mergeState: {
+      number: 137, title: PR_137.title, url: PR_137.url, state: terminal ? status : 'open',
+      isDraft: false, headRef: 'feat/example', baseRef: 'main', headSha: 'a'.repeat(40),
+      mergeable: 'mergeable', reviewDecision: 'approved', checks: [], checksTier: 'detailed',
+      methods: ['squash'], defaultMethod: 'squash',
+      eligibility: terminal ? 'terminal' : status === 'queued' ? 'queued' : 'ready',
+      blockers: [], canMerge: status === 'ready' || status === 'ejected', canOverride: false,
+    },
+  })
+}
+
 const COMMENT_TEXT: GithubComment = {
   id: 1,
   author: 'maya',
@@ -135,8 +151,8 @@ const THREAD: GithubCommentsData = { available: true, comments: [COMMENT_TEXT, C
 
 const WORKFLOWS: WorkflowsResponse = {
   workflows: [
-    { name: 'quick-task', description: 'one step', steps: [], source: 'built-in' },
-    { name: 'ship-it', description: 'plan, build, review', steps: [], source: 'file' },
+    { name: 'quick-task', description: 'one step', steps: [], source: 'built-in', capabilities: { push: true, openPr: true, postToGithub: true } },
+    { name: 'ship-it', description: 'plan, build, review', steps: [], source: 'file', capabilities: { push: true, openPr: true, postToGithub: true } },
   ],
   issues: [],
 }
@@ -321,7 +337,12 @@ it('/github/prs/:n/changes renders PR-only file review navigation and completene
   expect(screen.getByRole('navigation', { name: 'Pull request detail' }).textContent).toContain('ConversationChanges')
   expect(screen.getByRole('status').textContent).toContain('One patch was omitted.')
   expect(screen.getByLabelText('Next file').hasAttribute('disabled')).toBe(false)
+  // The desktop file list truncates a long path; the native title reveals it.
+  const listed = [...document.querySelectorAll('ul button')].map((button) => [button.textContent, button.getAttribute('title')])
+  expect(listed).toContainEqual([expect.stringContaining('src/new.ts'), 'src/new.ts'])
+
 })
+
 
 /** A run record carrying only what reference resolution reads. */
 function refRun(id: string, createdAt: string, over: Record<string, unknown> = {}) {
@@ -432,6 +453,9 @@ describe('the GitHub tab lists', () => {
     expect(rows().map((row) => row.dataset.number)).toEqual(['142', '139'])
     // Rows are deep links, not click handlers.
     expect(rows()[0]?.getAttribute('href')).toBe('/github/issues/142')
+    // The drag-to-composer gesture's only hint.
+    expect(rows()[0]?.getAttribute('title')).toBe('Drag into the composer to prefill a task')
+
 
     // No URL selection → the first item's detail renders (legacy parity), marked current.
     expect(rows()[0]?.getAttribute('aria-current')).toBe('page')
@@ -1048,7 +1072,7 @@ describe('the GitHub detail pane', () => {
     )
   })
 
-  it('shows authoritative merge state and requires confirmation before mutation', async () => {
+  it('uses authoritative merge state on the first click', async () => {
     const sent = stubFetch({
       'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
         available: true,
@@ -1097,6 +1121,7 @@ describe('the GitHub detail pane', () => {
         },
       }),
       'POST /api/v1/github/prs/137/merge': () => jsonResponse({
+        outcome: 'merged',
         merged: true,
         number: 137,
         url: PR_137.url,
@@ -1107,19 +1132,102 @@ describe('the GitHub detail pane', () => {
 
     await waitFor(() => expect(document.querySelector('[data-slot="gh-merge-box"]')?.textContent).toContain('Ready to merge'))
     expect(document.querySelectorAll('[data-slot="gh-merge-status-passing"]')).toHaveLength(3)
+    // The merge method is the cockpit select (native <select> is retired), named for the keyboard.
+    expect(document.querySelector('select')).toBeNull()
+    expect(screen.getByRole('combobox', { name: 'Merge method' }).textContent).toContain('Squash and merge')
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(sent.some((request) => request.path.endsWith('merge-state?refresh=1'))).toBe(true))
     fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
-    expect(sent.some((request) => request.method === 'POST')).toBe(false)
-    expect(await screen.findByText(/This will merge/)).toBeTruthy()
-    fireEvent.click(within(document.querySelector('[data-slot="gh-merge-confirm"]')!).getByRole('button', { name: 'Squash and merge' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(sent.find((request) => request.method === 'POST')?.body).toEqual({
       method: 'squash',
       expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
+      url: PR_137.url,
     }))
   })
 
-  it('allows an explicit rules override while warning that GitHub still authorizes it', async () => {
+  it.each([true, false])('shows an open queued PR in progress (known before clicking: %s)', async (alreadyQueued) => {
+    let queued = alreadyQueued
+    const sent = stubFetch({
+      'GET /api/v1/github/prs/137/merge-state': () => mergeStateResponse(queued ? 'queued' : 'ready'),
+      'POST /api/v1/github/prs/137/merge': () => {
+        queued = true
+        return jsonResponse({ outcome: 'queued', merged: false, number: 137, url: PR_137.url })
+      },
+    })
+    renderAt('/github/prs/137')
+    if (!alreadyQueued) fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }))
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+    expect(screen.queryByRole('heading', { name: /^(Merged|Merge blocked)$/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+    expect(sent.filter((request) => request.method === 'POST')).toHaveLength(alreadyQueued ? 0 : 1)
+  })
+
+  it.each(['merged', 'closed', 'ejected'] as const)('refreshes the queued PR, list and thread after it is %s', async (outcome) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let status: 'ready' | 'queued' | typeof outcome = 'ready'
+    const sent = stubFetch({
+      'GET /api/v1/github?limit=50': () => jsonResponse({
+        ...GITHUB, prs: status === 'merged' || status === 'closed' ? [] : GITHUB.prs,
+      }),
+      'GET /api/v1/github/comments/pr/137': () => jsonResponse({
+        ...THREAD, detail: { body: `Fixture status: ${status}` },
+      }),
+      'GET /api/v1/github/prs/137/merge-state': () => mergeStateResponse(status),
+      'POST /api/v1/github/prs/137/merge': () => {
+        status = 'queued'
+        return jsonResponse({ outcome: 'queued', merged: false, number: 137, url: PR_137.url })
+      },
+    })
+    renderAt('/github/prs/137')
+    fireEvent.click(await screen.findByRole('button', { name: 'Squash and merge' }))
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+    status = outcome
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+
+    await screen.findByRole('heading', {
+      name: { merged: 'Merged', closed: 'Closed', ejected: 'Ready to merge' }[outcome],
+    })
+    await waitFor(() => {
+      expect(document.querySelector('[data-slot="gh-body"]')?.textContent).toContain(`Fixture status: ${outcome}`)
+      expect(Boolean(document.querySelector('[data-slot="gh-row"][data-number="137"]'))).toBe(outcome === 'ejected')
+    })
+    expect(Boolean(screen.queryByRole('button', { name: 'Squash and merge' }))).toBe(outcome === 'ejected')
+    const reads = () => sent.filter(({ path }) => path.endsWith('/merge-state')).length
+    const settledReads = reads()
+    await act(() => vi.advanceTimersByTimeAsync(40_000))
+    expect(reads()).toBe(settledReads)
+  })
+
+  it('keeps the last known queued state through a failed read and stops automatic refresh after the watch window', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    let unavailable = false
+    const sent = stubFetch({
+      'GET /api/v1/github/prs/137/merge-state': () => unavailable
+        ? jsonResponse({ available: false, reason: 'GitHub could not load queue membership.' })
+        : mergeStateResponse('queued'),
+      'GET /api/v1/github/prs/137/merge-state?refresh=1': () => mergeStateResponse('ejected'),
+    })
+    renderAt('/github/prs/137')
+    await screen.findByRole('heading', { name: 'Queued to merge' })
+
+    unavailable = true
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    await screen.findByText(/Showing the last known state/)
+    expect(screen.queryByRole('button', { name: 'Squash and merge' })).toBeNull()
+
+    const reads = () => sent.filter(({ path }) => path.endsWith('/merge-state')).length
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    const expiredReads = reads()
+    await act(() => vi.advanceTimersByTimeAsync(40_000))
+    expect(reads()).toBe(expiredReads)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByRole('heading', { name: 'Ready to merge' })
+  })
+
+  it('shows the actual blocker and has no override', async () => {
     const sent = stubFetch({
       'GET /api/v1/github/prs/137/merge-state': () => jsonResponse({
         available: true,
@@ -1153,19 +1261,12 @@ describe('the GitHub detail pane', () => {
     })
     renderAt('/github/prs/137')
 
-    const override = await screen.findByRole('checkbox', { name: /Merge without waiting for requirements/ })
+    expect(await screen.findByText('A required review is missing.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Squash and merge' }).hasAttribute('disabled')).toBe(true)
+    expect(screen.queryByRole('checkbox', { name: /Merge without waiting for requirements/ })).toBeNull()
     expect(document.querySelectorAll('[data-slot="gh-merge-status-failing"]')).toHaveLength(1)
     expect(document.querySelectorAll('[data-slot="gh-merge-status-pending"]')).toHaveLength(1)
-    fireEvent.click(override)
-    fireEvent.click(screen.getByRole('button', { name: 'Squash and merge' }))
-    expect(await screen.findByText(/asking GitHub to bypass unmet repository requirements/)).toBeTruthy()
-    fireEvent.click(within(document.querySelector('[data-slot="gh-merge-confirm"]')!).getByRole('button', { name: 'Squash and merge' }))
-    await waitFor(() => expect(sent.find((request) => request.method === 'POST')?.body).toEqual({
-      method: 'squash',
-      expectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
-      overrideRules: true,
-    }))
+    expect(sent.some((request) => request.method === 'POST')).toBe(false)
   })
 
   /** #969 — under a fine-grained PAT the per-check detail is unreadable and no permission grants
@@ -1561,7 +1662,8 @@ describe('the comment thread', () => {
   it.each([
     ['passing', '✓', 'text-success'],
     ['failing', '✗', 'text-danger'],
-    ['pending', '○', 'text-muted-foreground'],
+    // Amber ink for pending (one meaning per hue, redesign 2026-11) — `--warning` is the readable token.
+    ['pending', '○', 'text-warning'],
   ])('renders the %s CI glyph on a commit row', async (state, glyph, tone) => {
     stubFetch(thread('pr', 137, {
       available: true, comments: [],
@@ -1935,7 +2037,7 @@ const health = (backends: readonly Runner[]): HealthResponse => ({
   checks: backends.map((name) => ({ name, available: true })),
   defaultRunner: backends[0] ?? 'claude',
   forge: null,
-  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, singleProject: false, automations: false, webhooks: false, dispatch: false },
+  capabilities: { localHandoff: true, terminal: false, designMode: false, tokenMetrics: true, tokenUsageMetrics: true, costMetrics: true, followups: true, phonePairing: false, singleProject: false, automations: false, webhooks: false, dispatch: false },
 })
 
 /** More than one installed backend — the only state that shows the runner pill. */
@@ -2836,7 +2938,7 @@ describe('the remembered last selection (#408 item 3)', () => {
  */
 describe('a remembered pick the catalog no longer has (#408)', () => {
   const WITHOUT_SHIP_IT: WorkflowsResponse = {
-    workflows: [{ name: 'quick-task', description: 'one step', steps: [], source: 'built-in' }],
+    workflows: [{ name: 'quick-task', description: 'one step', steps: [], source: 'built-in', capabilities: { push: true, openPr: true, postToGithub: true } }],
     issues: [],
   }
 

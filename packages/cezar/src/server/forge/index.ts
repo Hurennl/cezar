@@ -79,13 +79,17 @@ export function forgeWebRoot(remote: string | undefined): string | null {
 /** Remote host → driver | null. Any `github` host (github.com or a GitHub Enterprise host) gets the
  *  GitHub driver — `gh` itself resolves the host from the repo's remote — and any `gitlab` host
  *  the GitLab driver. */
-export function resolveForge(repoInfo: RepoInfo | null): ForgeDriver | null {
+export function resolveForge(repoInfo: RepoInfo | null, mergeLiveInTrial = false): ForgeDriver | null {
   if (!repoInfo?.remote) return null;
   const parsed = parseRemote(repoInfo.remote);
   if (!parsed) return null;
   const kind = forgeKindOfHost(parsed.host);
   if (kind === 'github') {
-    return createGithubDriver(repoInfo.root, { host: parsed.host, owner: parsed.owner, repo: parsed.repo, origin: parsed.origin });
+    return createGithubDriver(
+      repoInfo.root,
+      { host: parsed.host, owner: parsed.owner, repo: parsed.repo, origin: parsed.origin },
+      mergeLiveInTrial,
+    );
   }
   // A `gitlab` host (gitlab.com or a self-managed instance `glab` knows) gets the GitLab driver —
   // `glab` likewise resolves the host and project from the repo's remote (spec

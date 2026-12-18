@@ -18,8 +18,11 @@ const PROGRESS_LINES_MAX = 10;
 
 export type PublishPrelude =
   | { kind: 'error'; error: string }
-  /** CEZ_DRY_RUN=1: the autosave ran, nothing was pushed — the caller fakes its forge's URL. */
-  | { kind: 'dryRun' }
+  /** CEZ_DRY_RUN=1: the autosave ran, nothing was pushed — the caller fakes its forge's URL, or
+   *  reports `existing` (the PR an `updateExisting` publish would have pushed to). */
+  | { kind: 'dryRun'; existing?: string }
+  /** `updateExisting`: the branch was pushed to the task's open PR; nothing to create. */
+  | { kind: 'updated'; url: string }
   | {
       kind: 'ready';
       worktree: string;
@@ -39,6 +42,7 @@ export async function preparePublish(input: DraftPrInput): Promise<PublishPrelud
   const { run } = input;
   const worktree = run.worktreePath;
   const branch = run.branch;
+  const existing = input.updateExisting ? run.pullRequestUrl : undefined;
   if (!worktree || !branch) {
     return { kind: 'error', error: 'this task has no worktree/branch to publish' };
   }
@@ -61,7 +65,7 @@ export async function preparePublish(input: DraftPrInput): Promise<PublishPrelud
 
   // DRY-RUN (CEZ_DRY_RUN=1): no push, no forge CLI — the caller simulates success
   // with a fake URL so the whole review → PR flow is testable without a forge.
-  if (process.env.CEZ_DRY_RUN === '1') return { kind: 'dryRun' };
+  if (process.env.CEZ_DRY_RUN === '1') return { kind: 'dryRun', ...(existing ? { existing } : {}) };
 
   // Push to the push remote, open the PR on the base remote the task forked from (#1383).
   const remotes = await taskRemotes(worktree);
@@ -80,8 +84,9 @@ export async function preparePublish(input: DraftPrInput): Promise<PublishPrelud
 
   // Refuse an empty branch BEFORE pushing it (telemetry 16aef26d): the forge CLI would only refuse
   // after the push, leaving a branch on the remote with nothing in it. Unknown base → let it decide.
-  const { ahead } = await baseDivergence(worktree, run.baseBranch);
-  if (ahead === 0) return { kind: 'error', error: nothingToPropose(branch, prBase) };
+  if (!existing && (await baseDivergence(worktree, run.baseBranch)).ahead === 0) {
+    return { kind: 'error', error: nothingToPropose(branch, prBase) };
+  }
 
   let push = await execTool(['push', '-u', pushRemote, branch], worktree, 'git', PUSH_TIMEOUT_MS);
   if (!push.ok && /\[rejected\]|non-fast-forward/.test(push.stderr)) {
@@ -92,6 +97,7 @@ export async function preparePublish(input: DraftPrInput): Promise<PublishPrelud
   if (!push.ok) {
     return { kind: 'error', error: `git push failed — ${tail(push.stderr) || 'unknown error'}` };
   }
+  if (existing) return { kind: 'updated', url: existing };
 
   return {
     kind: 'ready',

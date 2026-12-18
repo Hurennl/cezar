@@ -9,7 +9,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, execFile: (...args: unknown[]) => execFileMock(...args) };
 });
 
-import { detectEnvironment } from './backend-detect.ts';
+import { detectEnvironment, invalidateEnvironment } from './backend-detect.ts';
 
 type Callback = (err: unknown, value?: unknown) => void;
 
@@ -71,6 +71,7 @@ function glabCalls(): { args: string[]; opts: { timeout?: number; env?: NodeJS.P
 describe('detectEnvironment — glab probe', () => {
   beforeEach(() => {
     execFileMock.mockReset();
+    invalidateEnvironment(); // probes are cached between calls; every case starts cold
     vi.stubEnv('CEZ_DRY_RUN', ''); // dry-run would short-circuit probeClaude/probePi
   });
 

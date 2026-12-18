@@ -35,6 +35,19 @@ const ISSUE_URL_RE = new RegExp(
   'i',
 );
 
+/** Past this, a run of URL characters is a pasted blob. The URL patterns are quadratic on one. */
+const MAX_URL_RUN = 512;
+
+/** The URL patterns only span these characters, so no match crosses a run. */
+function urlNumber(text: string, pattern: RegExp): string | undefined {
+  for (const [run] of text.matchAll(/[\w.:/-]+/g)) {
+    if (run.length > MAX_URL_RUN) continue;
+    const found = pattern.exec(run);
+    if (found) return found[1] ?? found[2];
+  }
+  return undefined;
+}
+
 /** First match wins per kind, scanning the whole prompt. */
 export function extractTaskRefs(task: string): TaskRefs {
   const refs: TaskRefs = {};
@@ -45,10 +58,8 @@ export function extractTaskRefs(task: string): TaskRefs {
   //    (subgroup paths included; spec 2026-08-10-forge-provider-adapters). The GitLab shape needs
   //    its scheme so the unanchored scan cannot backtrack across long slash-free runs; the
   //    leftmost URL still wins.
-  const prUrl = PR_URL_RE.exec(text);
-  if (prUrl) refs.prNumber = num(prUrl[1] ?? prUrl[2]);
-  const issueUrl = ISSUE_URL_RE.exec(text);
-  if (issueUrl) refs.issueNumber = num(issueUrl[1] ?? issueUrl[2]);
+  refs.prNumber = num(urlNumber(text, PR_URL_RE));
+  refs.issueNumber = num(urlNumber(text, ISSUE_URL_RE));
 
   // 2. Worded references — covers the GitHub-tab templates verbatim
   //    ("Address GitHub pull request #N", "Fix GitHub issue #N") and their GitLab forms
@@ -56,11 +67,11 @@ export function extractTaskRefs(task: string): TaskRefs {
   //    and "Fix GitLab issue #N"), plus free text ("pr 437", "PR#437", "review pull request
   //    437", "merge request 12", "issue #12").
   if (refs.prNumber === undefined) {
-    const pr = /\b(?:pull\s+request|pr)\s*#?\s*(\d+)|\bmerge\s+request\s*[#!]?\s*(\d+)/i.exec(text);
+    const pr = /\b(?:pull\s+request|pr)\s*(?:#\s*)?(\d+)|\bmerge\s+request\s*(?:[#!]\s*)?(\d+)/i.exec(text);
     if (pr) refs.prNumber = num(pr[1] ?? pr[2]);
   }
   if (refs.issueNumber === undefined) {
-    const issue = /\bissue\s*#?\s*(\d+)/i.exec(text);
+    const issue = /\bissue\s*(?:#\s*)?(\d+)/i.exec(text);
     if (issue) refs.issueNumber = num(issue[1]);
   }
 

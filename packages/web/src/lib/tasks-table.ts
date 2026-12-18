@@ -7,6 +7,7 @@ import type {
 } from '@open-mercato/cezar-api-client'
 import { compareIsoDesc, groupTitle, runTitle, type ListView } from '@/lib/task-groups'
 import { isAwaitingAnswer } from '@/lib/attention'
+import { TASK_COLUMN_MIN_PX } from '@/lib/task-columns'
 
 /**
  * The pure half of the Tasks table (the `/` overview): search, the header's archive count, the
@@ -239,8 +240,8 @@ export function ownedTaskPr(run: TaskReferenceInput): { number?: number; url?: s
   return declared === undefined ? undefined : { number: declared }
 }
 
-export function taskPrUrl(run: TaskReferenceInput): string | undefined {
-  return taskPrRefs(run)[0]?.url ?? prUrls(run)[0]
+export function taskPrUrl(run: TaskReferenceInput, repoBase?: string, forgeKind?: ForgeKind): string | undefined {
+  return taskPrRefs(run, repoBase, forgeKind)[0]?.url ?? prUrls(run)[0]
 }
 
 /** Ordered PR associations, with a compatibility projection for records written before prRefs. */
@@ -254,7 +255,7 @@ export function taskPrRefs(run: TaskReferenceInput, repoBase?: string, forgeKind
   const refs = [...run.prRefs].sort((a, b) => rank[a.origin] - rank[b.origin])
   return refs.map((ref) => ({
     number: ref.number,
-    url: ref.url ?? synthesizeUrl('PR', ref.number, repoBase, forgeKind),
+    url: ref.url ?? synthesizeUrl('PR', ref.number, repoBase, run.referencedPrCandidates, forgeKind),
     origin: ref.origin,
   }))
 }
@@ -455,7 +456,8 @@ export function taskReferences(run: TaskReferenceInput, repoBase?: string, forge
     // `taskIssueUrl` already applies, and the same hard limit: only ever the project's repo,
     // never a URL scraped from a transcript, which routinely names another repository (#526).
     // Without a `repoBase` the chip stays inert text rather than linking somewhere invented.
-    const url = source.url ?? synthesizeUrl(source.kind, number, repoBase, forgeKind)
+    const candidates = source.kind === 'PR' ? run.referencedPrCandidates : run.referencedIssueCandidates
+    const url = source.url ?? synthesizeUrl(source.kind, number, repoBase, candidates, forgeKind)
     const existingIndex = references.findIndex(
       (reference) =>
         reference.kind === source.kind &&
@@ -503,11 +505,8 @@ function chipIssueNumber(run: TaskReferenceInput, repoBase?: string): number | u
  * Same asymmetry as the issue half: only a KNOWN `repoBase` can suppress, because without one
  * nothing is rebuilt and inert text carrying the number beats hiding a real reference.
  *
- * The two halves cover every synthesis path there is: this list is the only PR code that reaches
- * `synthesizeUrl`. `taskPrUrl` returns the head of `prUrls`, which is *discovered* URLs only and
- * never synthesizes, so it needs no guard today — but a PR twin of `taskIssueUrl` that ever starts
- * building `${repoBase}/pull/${number}` must call this function, exactly as `taskIssueUrl` calls
- * `namesNumberElsewhere`, or the accessor and the list would answer differently again.
+ * Every synthesized link goes through `synthesizeUrl`, which asks the same question, so the
+ * accessors and this list cannot answer differently.
  */
 function chipPrNumber(run: TaskReferenceInput, repoBase?: string): number | undefined {
   const number = run.prNumber
@@ -515,14 +514,16 @@ function chipPrNumber(run: TaskReferenceInput, repoBase?: string): number | unde
   return namesNumberElsewhere(run.referencedPrCandidates, number, repoBase) ? undefined : number
 }
 
-/** `#402` on a known repo → its forge URL. Undefined without a repo to build it from. */
+/** `#402` on a known repo → its forge URL. Undefined without a repo to build it from, or when a
+ *  candidate places that number in another repository (#819, #854, #2772). */
 function synthesizeUrl(
   kind: TaskReference['kind'],
   number: number,
   repoBase: string | undefined,
+  candidates: readonly string[] | undefined,
   forgeKind: ForgeKind | undefined,
 ): string | undefined {
-  if (!repoBase) return undefined
+  if (!repoBase || namesNumberElsewhere(candidates, number, repoBase)) return undefined
   return forgeReferenceUrl(repoBase, kind, number, forgeKind)
 }
 
@@ -665,5 +666,5 @@ export const TASK_INDENT_PX = 14
 /** Floor of the Task column for a row at `depth`: the indent is added on top of the 220px a root
  *  gets, so a nested title keeps the room it would have had unindented (#979). */
 export function taskCellMinWidth(depth: number): number {
-  return 220 + Math.max(0, depth) * TASK_INDENT_PX
+  return TASK_COLUMN_MIN_PX + Math.max(0, depth) * TASK_INDENT_PX
 }

@@ -19,11 +19,13 @@ import {
 import { putUiState } from '@/api/client'
 import { queryKeys, useSkills, useUiState } from '@/api/queries'
 import type { AttachmentEntry } from '@open-mercato/cezar-api-client'
+import { Kbd } from '@/components/kbd'
 import { Button } from '@/components/ui/button'
 import { IconTooltip } from '@/components/ui/icon-tooltip'
 import { Spinner } from '@/components/ui/spinner'
 import { Command, CommandItem, CommandList } from '@/components/ui/command'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from '@/components/ui/toaster'
 import { insertTemplate } from '@/lib/prompt-templates'
 import { isEditableTarget } from '@/lib/use-command-shortcut'
@@ -43,8 +45,10 @@ import {
   type AttachmentsChangeReason,
   type PendingAttachment,
 } from './composer-attachments'
+import { AttachmentPreviewDialog } from './attachment-preview'
 import { releaseStaged, sendWithStaged, stageAttachment } from './attachment-staging'
-import { applyCompletion, detectTrigger, type TriggerState } from './composer-text'
+import { ComposerOptions, type ComposerOptionRow, type ComposerOptionSummary } from './composer-options'
+import { applyCompletion, detectTrigger, insertMarkdownQuote, type TriggerState } from './composer-text'
 import { formatElapsed, useDictation } from './dictation'
 import { dictationLanguageOptions, useDictationLanguage } from './dictation-language'
 
@@ -57,8 +61,9 @@ import { dictationLanguageOptions, useDictationLanguage } from './dictation-lang
  * `@` file mentions behind a provider seam,
  * the Dictation mic (paseo pattern), and the Alt+A / Alt+C quick replies.
  *
- * Visual contract: docs/mockups/thread.html `.composer` — card, borderless textarea, footer
- * bar with paperclip · spacer · labeled Dictation · lime send.
+ * Visual contract (design Proposal 5, "the composer asks one question"): card, borderless
+ * textarea, then ONE control row — paperclip · mic · the host's value pills · "Options ⌄" ·
+ * spacer · the send chord · send. Everything that is not a value lives behind Options.
  */
 export interface ComposerProps {
   /** Deliver the message. Rejection = the message did NOT land: the composer toasts the error
@@ -70,7 +75,7 @@ export interface ComposerProps {
    * completions, the optimistic clear, the on-error restore — flows through `onValueChange`.
    */
   value?: string
-  onValueChange?: (text: string) => void
+  onValueChange?: (text: string, reason?: 'restore') => void
   /**
    * Controlled attachments (pass BOTH or neither) — the exact mirror of the text seam above, and
    * it must stay that way: both hosts need the images to survive navigation with the text — the
@@ -82,6 +87,8 @@ export interface ComposerProps {
    */
   images?: PendingAttachment[]
   onImagesChange?: (images: PendingAttachment[], reason: AttachmentsChangeReason) => void
+  /** Identity of the draft when the same chat can remount its composer during a send. */
+  draftKey?: string
   /** Focus the textarea on mount — the /new hero, where typing is the whole point of arriving. */
   autoFocus?: boolean
   /**
@@ -91,15 +98,19 @@ export interface ComposerProps {
    * they alone make the message sendable.
    */
   draftItems?: ReactNode
-  /** Rendered in the footer bar after the paperclip — the /new picker pill row. */
+  /** Rendered in the control row after the mic — the host's value pills. */
   footerStart?: ReactNode
-  /** Rendered between Dictation and the send button — the /new schedule summary and status. */
+  /** Rendered before the send button — the /new schedule summary and status. */
   footerEnd?: ReactNode
+  /**
+   * The rows of the "Options ⌄" popover: every setting that is not one of the value pills. The
+   * composer adds its own row (the dictation language) and owns the button; the host owns the
+   * values. Absent, the popover still opens for the composer's own row when there is one.
+   */
+  options?: ComposerOptionsConfig
   /** The send button's accessible name. */
   sendAriaLabel?: string
   sendLabel?: string
-  /** Joined to the send button's right edge as a split button — the /new start-time menu. */
-  sendMenu?: ReactNode
   /** The key that sends on desktop (plain Enter), shown in the send button's tooltip; a phone
    *  shows the hardware-keyboard chord instead. */
   sendShortcut?: string
@@ -123,12 +134,16 @@ export interface ComposerProps {
   allowEmptySubmit?: boolean
   placeholder?: string
   ariaLabel?: string
+  /** Host-specific prompt sizing, such as the Manager's mobile keyboard height cap. */
+  textareaClassName?: string
   /** `/` opens the project-first skills autocomplete (#380). */
   autocompleteSkills?: boolean
   /** `/` lists these instead of skills: a host whose agent has fixed commands, not skills. */
   slashCommands?: ReadonlyArray<{ name: string; description: string }>
   /** Off: no attach button, and paste/drop leave files alone. For a host that cannot deliver them. */
   attachments?: boolean
+  /** Off: hide dictation and its language option, even when the browser supports speech. */
+  dictation?: boolean
   /**
    * One row on desktop: `footerStart`, the text, then the mic and send inside at the right, send
    * only once there is something to send (the manager frame, spec 2026-10-31-managers). On a phone
@@ -157,16 +172,32 @@ export interface ComposerSubmitMeta {
   quickReply?: boolean
 }
 
-/** The imperative seam a host needs when it wants to write INTO the draft the composer owns —
- *  today only the /new prompt-template menu (#413 follow-up), which must land a snippet at the
- *  caret the same way the GitHub/Inbox composers do with their own textarea refs. */
+/** What a host hands the Options popover — see `ComposerOptions` for the pieces. */
+export interface ComposerOptionsConfig {
+  eyebrow?: ReactNode
+  rows: readonly ComposerOptionRow[]
+  note?: ReactNode
+  onReset?: () => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  onOpenAutoFocus?: (event: Event) => void
+  /** Non-default choices, shown beside the closed Options button (`ComposerOptions`). */
+  summary?: readonly ComposerOptionSummary[]
+}
+
+/** Insertions into the composer's draft use its textarea's caret and restore focus. */
 export interface ComposerHandle {
   /** Insert `snippet` at the caret, blank-line separated (`insertTemplate`), then refocus with
    *  the caret parked right after it. */
   insertAtCaret: (snippet: string) => void
+  insertQuote: (excerpt: string) => boolean
+  focusAt: (caret: number) => void
 }
 
 const QUICK_REPLIES: Record<string, string> = { KeyA: 'Yes, approved.', KeyC: 'Continue.' }
+
+type RestoreDraft = (text: string, attachments: PendingAttachment[]) => void
+const draftRestorers = new Map<string, { restore: RestoreDraft; mounted: boolean; pending: number }>()
 
 /** Every scrolled ancestor with its scrollTop, so the autosize pass can put them back. */
 function scrollAncestors(el: HTMLElement): Array<[Element, number]> {
@@ -183,13 +214,14 @@ export function Composer({
   onValueChange,
   images: controlledImages,
   onImagesChange,
+  draftKey,
   autoFocus = false,
   draftItems,
   footerStart,
   footerEnd,
+  options,
   sendAriaLabel = 'Send',
   sendLabel,
-  sendMenu,
   sendShortcut,
   stop,
   disabled = false,
@@ -198,9 +230,11 @@ export function Composer({
   allowEmptySubmit = false,
   placeholder = 'Reply — / for skills, @ for files…',
   ariaLabel = 'Reply to the agent',
+  textareaClassName,
   autocompleteSkills = true,
   slashCommands,
   attachments = true,
+  dictation: dictationEnabled = true,
   compact = false,
   quickReplies = false,
   getMentionCandidates,
@@ -214,10 +248,12 @@ export function Composer({
   textRef.current = text
   const onValueChangeRef = useRef(onValueChange)
   onValueChangeRef.current = onValueChange
-  const setText = useCallback((next: string | ((current: string) => string)) => {
+  const setText = useCallback((next: string | ((current: string) => string), reason?: 'restore') => {
     const resolved = typeof next === 'function' ? next(textRef.current) : next
+    textRef.current = resolved
     setInternalText(resolved)
-    onValueChangeRef.current?.(resolved)
+    if (reason) onValueChangeRef.current?.(resolved, reason)
+    else onValueChangeRef.current?.(resolved)
   }, [])
   // Optionally controlled, on the same terms as the text above: `controlledImages` (when given)
   // shadows the internal state and every write is mirrored to both.
@@ -259,7 +295,10 @@ export function Composer({
   const dragDepth = useRef(0)
   // The thumbnail to focus once a removal has re-rendered the row (-1: the field).
   const pendingThumbFocus = useRef<number | null>(null)
+  const [previewing, setPreviewing] = useState<PendingAttachment | null>(null)
+  const previewTrigger = useRef<HTMLElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
+  const quoteCaretRef = useRef<number | null>(null)
   const menuItemRefs = useRef<Map<string, HTMLElement>>(new Map())
 
   const skills = useSkills(autocompleteSkills && slashCommands === undefined && skillsWanted)
@@ -291,6 +330,25 @@ export function Composer({
         pendingCaretRef.current = result.caret
         el?.focus()
       },
+      insertQuote: (excerpt: string) => {
+        const el = textareaRef.current
+        if (!el || el.disabled) return false
+        const caret = quoteCaretRef.current ?? el.selectionStart
+        const draft = textRef.current
+        const next = insertMarkdownQuote(draft, Math.min(caret, draft.length), excerpt)
+        quoteCaretRef.current = next.caret
+        pendingCaretRef.current = next.caret
+        setText(next.text)
+        setTrigger(null)
+        el.focus()
+        return true
+      },
+      focusAt: (caret: number) => {
+        const el = textareaRef.current
+        el?.focus()
+        el?.setSelectionRange(caret, caret)
+        quoteCaretRef.current = caret
+      },
     }),
     [setText],
   )
@@ -317,6 +375,7 @@ export function Composer({
     label: string
     description?: string
     emphasized: boolean
+    missingShared?: true
   }
 
   const candidates = useMemo((): MenuCandidate[] => {
@@ -340,6 +399,7 @@ export function Composer({
         label: skill.name,
         description: skill.description,
         emphasized: isProjectSkill(skill),
+        missingShared: skill.missingShared,
       }))
     }
     const paths = getMentionCandidates?.() ?? []
@@ -459,6 +519,11 @@ export function Composer({
   const onDrop = (event: DragEvent) => {
     dragDepth.current = 0
     setDragging(false)
+    // The preview dialog is portalled but still bubbles here through React: a drop on it attaches nothing.
+    if (previewing) {
+      event.preventDefault()
+      return
+    }
     const files = [...(event.dataTransfer?.files ?? [])]
     if (files.length === 0) return
     event.preventDefault()
@@ -497,6 +562,30 @@ export function Composer({
 
   // ---- submit --------------------------------------------------------------------------------
 
+  const restoreDraft = useCallback<RestoreDraft>((messageText, messageImages) => {
+    // Put the failed message in front of anything typed since it went out.
+    setText((current) => (current === '' ? messageText : `${messageText}\n${current}`), 'restore')
+    const restored = imagesRef.current.reduce((list, attachment) => {
+      const next = appendAttachment(list, attachment)
+      if (!next) toast(`“${attachment.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
+      return next ?? list
+    }, messageImages)
+    setImages(restored, 'restore')
+  }, [setImages, setText])
+
+  useLayoutEffect(() => {
+    if (draftKey === undefined) return
+    const entry = draftRestorers.get(draftKey) ?? { restore: restoreDraft, mounted: true, pending: 0 }
+    entry.restore = restoreDraft
+    entry.mounted = true
+    draftRestorers.set(draftKey, entry)
+    return () => {
+      if (entry.restore !== restoreDraft) return
+      entry.mounted = false
+      if (entry.pending === 0) draftRestorers.delete(draftKey)
+    }
+  }, [draftKey, restoreDraft])
+
   const send = useCallback(
     async (
       messageText: string,
@@ -507,6 +596,8 @@ export function Composer({
       const body = messageText.trim()
       if (disabled || submitDisabled || busy) return
       if (body === '' && messageImages.length === 0 && !allowEmptySubmit) return
+      const draft = restoreOnError && draftKey !== undefined ? draftRestorers.get(draftKey) : undefined
+      if (draft) draft.pending += 1
       setBusy(true)
       try {
         // `meta` only when there is something to say, so an ordinary send keeps its two-argument call.
@@ -520,25 +611,19 @@ export function Composer({
         // The queued follow-up would overtake the message that failed; let the user re-send both.
         setQueued(false)
         if (restoreOnError) {
-          // The optimistic clear already happened — put the message back, in front of anything
-          // typed since, so nothing the user wrote is lost.
-          setText((current) => (current === '' ? messageText : `${messageText}\n${current}`))
-          // Outside the updater (StrictMode double-invokes it): what was attached since the send
-          // goes back behind the message's own, within both caps — and a drop is said, not silent.
-          const dropped: PendingAttachment[] = []
-          const restored = imagesRef.current.reduce((list, a) => {
-            const next = appendAttachment(list, a)
-            if (!next) dropped.push(a)
-            return next ?? list
-          }, messageImages)
-          for (const a of dropped) toast(`“${a.name}” removed — the restored message fills the attachment limit`, { tone: 'danger' })
-          setImages(restored)
+          // A mode or thread switch may have left another composer editing this draft.
+          const restore = draft?.restore ?? restoreDraft
+          restore(messageText, messageImages)
         }
       } finally {
+        if (draft && draftKey !== undefined) {
+          draft.pending -= 1
+          if (draft.pending === 0 && !draft.mounted) draftRestorers.delete(draftKey)
+        }
         setBusy(false)
       }
     },
-    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit],
+    [allowEmptySubmit, busy, disabled, submitDisabled, onSubmit, draftKey, restoreDraft],
   )
 
   const submitDraft = useCallback(() => {
@@ -680,7 +765,6 @@ export function Composer({
       disabled={sendDisabled}
       className={cn(
         compact ? 'h-10 w-auto gap-1.5 rounded-full px-4 pointer-coarse:max-md:h-11 md:size-8 md:rounded-md md:px-0' : sendLabel ? 'h-8 pointer-coarse:max-md:h-11' : 'size-8 pointer-coarse:max-md:size-11',
-        sendMenu && "rounded-r-none",
         // The default half-opacity lime (or inverse) wash nearly vanished on a light card; a
         // neutral fill with full-strength muted ink keeps the disabled control legible.
         'disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 disabled:shadow-[inset_0_0_0_1px_var(--border)]',
@@ -711,41 +795,87 @@ export function Composer({
     </IconTooltip>
   ) : sendButtonElement
 
+  // Icon-only in both layouts: the mic acts on the text, like the paperclip beside it.
   const micClass = compact
     ? 'size-10 rounded-full bg-muted text-muted-foreground pointer-coarse:max-md:size-11 md:size-8 md:rounded-md md:bg-transparent'
-    : 'h-8 gap-1.5 px-2.5 text-xs font-medium text-muted-foreground pointer-coarse:max-md:h-11'
-  const micIcon = <MicIcon aria-hidden="true" className={compact ? 'size-4' : 'size-3.5'} />
-  const micSize = compact ? 'icon-sm' : 'sm'
-  const micControl = dictation.supported && dictation.unavailable ? (
+    : 'size-8 text-muted-foreground pointer-coarse:max-md:size-11'
+  const micIcon = <MicIcon aria-hidden="true" className={compact ? 'size-4' : 'size-[15px]'} />
+  const micControl = !dictationEnabled ? null : dictation.supported && dictation.unavailable ? (
     // aria-disabled, not disabled: a disabled button never gets the hover/focus
     // that opens the tooltip saying why.
     <IconTooltip label={dictation.unavailable} side="top">
       <Button
         type="button"
         variant="ghost"
-        size={micSize}
+        size="icon-sm"
         aria-disabled="true"
         aria-label="Start dictation"
         className={cn(micClass, 'cursor-not-allowed opacity-50 hover:bg-transparent')}
       >
         {micIcon}
-        {compact ? null : 'Dictation'}
       </Button>
     </IconTooltip>
   ) : dictation.supported ? (
     <Button
       type="button"
       variant="ghost"
-      size={micSize}
+      size="icon-sm"
       disabled={disabled}
       aria-label="Start dictation"
       title="Dictation"
       className={micClass}
-      onClick={dictation.start}
+      onClick={() => {
+        // The recording bar replaces the control row, Options button included.
+        options?.onOpenChange?.(false)
+        dictation.start()
+      }}
     >
       {micIcon}
-      {compact ? null : 'Dictation'}
     </Button>
+  ) : null
+  // The composer's own Options row: which language the mic listens in. Per browser, like the
+  // mic itself — it is about the speaker, not the project.
+  const languageRow: ComposerOptionRow | null = dictationEnabled && dictation.supported
+    ? {
+        id: 'language',
+        label: 'Language',
+        control: (
+          <Select value={dictationLanguage} onValueChange={setDictationLanguage} disabled={disabled}>
+            <SelectTrigger
+              size="sm"
+              aria-label="Dictation language"
+              title="Dictation language"
+              className="max-w-44 gap-1 px-2 text-xs"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {dictationLanguageOptions().map((o) => (
+                <SelectItem key={o.tag} value={o.tag}>
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ),
+      }
+    : null
+  const optionsControl = compact ? null : (
+    <ComposerOptions
+      eyebrow={options?.eyebrow}
+      rows={[...(options?.rows ?? []), ...(languageRow ? [languageRow] : [])]}
+      note={options?.note}
+      onReset={options?.onReset}
+      open={options?.open}
+      onOpenChange={options?.onOpenChange}
+      onOpenAutoFocus={options?.onOpenAutoFocus}
+      boundsRef={rootRef}
+      {...(options?.summary ? { summary: options.summary } : {})}
+    />
+  )
+  // The chord beside Send (`⌘↵` in the mockup): a hint for a keyboard, so a phone keeps it out.
+  const sendHint = shortcutShown ? (
+    <Kbd data-slot="composer-send-hint" className="shrink-0 max-md:hidden">{shortcutShown}</Kbd>
   ) : null
   // Stop stays on screen for as long as the agent works — typing a message adds Send
   // beside it rather than replacing it, so stopping never means clearing the draft.
@@ -768,17 +898,7 @@ export function Composer({
       </Button>
     </IconTooltip>
   ) : null
-  const sendControl = sendMenu ? (
-    // Its own pixel-snapped layer: the row often sits at a fractional y, and Chrome
-    // left a stale 1px strip of the previous button when the group changed shape.
-    <div data-slot="composer-send" className="flex transform-gpu items-center">
-      {sendButton}
-      {/* Stays usable while Send is disabled, but dimmed to match it. */}
-      <div data-slot="composer-send-menu" className={cn("flex", sendDisabled && "opacity-50 hover:opacity-100 focus-within:opacity-100")}>
-        {sendMenu}
-      </div>
-    </div>
-  ) : sendButton
+  const sendControl = sendButton
   const field = (
     <textarea
       ref={textareaRef}
@@ -803,13 +923,21 @@ export function Composer({
           // A third of what the keyboard leaves visible; autosize still stops at 220px.
           ? 'order-first min-h-11 min-w-0 basis-full px-2 py-1.5 max-md:max-h-[calc((100dvh-var(--kb,0px))*0.35)] md:order-none md:min-h-9 md:flex-1 md:basis-auto md:px-1.5'
           : 'min-h-11 px-3 pt-2.5 pb-1 md:min-h-[54px] md:px-4 md:pt-3',
+        textareaClassName,
       )}
       onChange={(event) => {
+        quoteCaretRef.current = event.currentTarget.selectionStart
         setText(event.target.value)
         syncTrigger()
       }}
       onKeyDown={onKeyDown}
-      onSelect={syncTrigger}
+      onBlur={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+      }}
+      onSelect={(event) => {
+        if (window.getSelection()?.isCollapsed !== false) quoteCaretRef.current = event.currentTarget.selectionStart
+        syncTrigger()
+      }}
       onPaste={onPaste}
     />
   )
@@ -824,7 +952,7 @@ export function Composer({
           onDrop={onDrop}
           onDragOver={(event) => event.preventDefault()}
           onDragEnter={(event) => {
-            if (!acceptsDrop || !carriesFiles(event)) return
+            if (!acceptsDrop || previewing || !carriesFiles(event)) return
             dragDepth.current += 1
             setDragging(true)
           }}
@@ -861,44 +989,60 @@ export function Composer({
             <div data-slot="composer-thumbs" className="flex flex-wrap items-center gap-2 px-4 pt-3">
               {draftItems}
               {images.map((attachment, index) => (
-                <button
-                  key={`${attachment.name}-${index}`}
-                  type="button"
-                  data-slot="composer-thumb"
-                  aria-label={`Remove ${attachment.name}`}
-                  title="Remove"
-                  className={cn(
-                    'group relative overflow-hidden rounded-md border border-border',
-                    attachment.isImage
-                      ? 'size-12'
-                      : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 px-2.5 text-xs text-muted-foreground no-hover:pr-6',
-                  )}
-                  onClick={(event) => removeAttachment(index, event.currentTarget)}
-                >
-                  {/* An image previews; a file (#950) has nothing to look at, so it gets its own
-                      name instead — the one place the user's filename is used at all. */}
-                  {attachment.isImage ? (
-                    <img src={attachment.preview} alt="" className="size-full object-cover" />
-                  ) : (
-                    <>
-                      <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                      <span className="truncate">{attachment.name}</span>
-                    </>
-                  )}
-                  <span className="absolute inset-0 hidden items-center justify-center bg-background/70 group-hover:flex group-focus-visible:flex no-hover:group-hover:hidden">
-                    <XIcon aria-hidden="true" className="size-4" />
-                  </span>
-                  {/* No hover to reveal the ✕ on a touch screen: a corner badge says a tap removes it. */}
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-0.5 right-0.5 hidden size-4 items-center justify-center rounded-full bg-foreground/75 text-background no-hover:flex"
+                <div key={`${attachment.name}-${index}`} className="group/thumb relative">
+                  {/* A click opens the attachment; removing it is the corner ✕ alone. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb-open"
+                    aria-label={`Preview ${attachment.name}`}
+                    title={attachment.name}
+                    className={cn(
+                      'overflow-hidden rounded-md border border-border outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                      attachment.isImage
+                        ? 'block size-12 cursor-zoom-in'
+                        : 'flex h-12 max-w-[200px] items-center gap-1.5 bg-muted/40 pr-6 pl-2.5 text-xs text-muted-foreground',
+                    )}
+                    onClick={(event) => {
+                      previewTrigger.current = event.currentTarget
+                      setPreviewing(attachment)
+                    }}
                   >
-                    <XIcon className="size-3" />
-                  </span>
-                </button>
+                    {/* An image shows a thumbnail; a file (#950) shows its own name instead. */}
+                    {attachment.isImage ? (
+                      <img src={attachment.preview} alt="" className="size-full object-cover" />
+                    ) : (
+                      <>
+                        <PaperclipIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        <span className="truncate">{attachment.name}</span>
+                      </>
+                    )}
+                  </button>
+                  {/* Shown, and clickable, only on hover or focus, so a click near the corner never
+                      removes an attachment unseen; always on a touch screen, which has no hover.
+                      The hit target is 24 px around a 20 px badge. */}
+                  <button
+                    type="button"
+                    data-slot="composer-thumb"
+                    aria-label={`Remove ${attachment.name}`}
+                    title="Remove"
+                    className="group/remove pointer-events-none absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full opacity-0 outline-none group-focus-within/thumb:pointer-events-auto group-focus-within/thumb:opacity-100 group-hover/thumb:pointer-events-auto group-hover/thumb:opacity-100 no-hover:pointer-events-auto no-hover:opacity-100"
+                    onClick={(event) => removeAttachment(index, event.currentTarget)}
+                  >
+                    <span className="flex size-5 items-center justify-center rounded-full border border-border bg-background text-foreground shadow-sm group-hover/remove:bg-muted group-focus-visible/remove:ring-[3px] group-focus-visible/remove:ring-ring/50">
+                      <XIcon aria-hidden="true" className="size-3" />
+                    </span>
+                  </button>
+                </div>
               ))}
             </div>
           ) : null}
+          <AttachmentPreviewDialog
+            attachment={previewing}
+            onOpenChange={(open) => { if (!open) setPreviewing(null) }}
+            // Back to the field where Esc-and-keep-typing is the norm; to the thumbnail on a touch
+            // screen, where focusing the field would raise the keyboard.
+            returnFocusTo={() => (newlineOnEnter ? previewTrigger.current : textareaRef.current)}
+          />
 
           {compact ? (
             <div data-slot="composer-compact-row" className="flex flex-wrap items-end gap-1.5 p-2 md:flex-nowrap md:gap-1 md:px-1.5 md:py-1">
@@ -927,43 +1071,31 @@ export function Composer({
               onInsertAndSend={() => insertTranscript(true)}
             />
           ) : compact ? null : (
-            // The footer may WRAP (the /new pill row on narrow widths), but the trailing
-            // controls stay one unbreakable group so the send button never strands alone.
-            <div className="flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2">
-              {/* The paperclip shares ONE wrapping row with the footer pills — otherwise the
-                  pill group is a single flex item that wraps as a block, stranding the
-                  paperclip alone on the line above it (#composer-attach-line). */}
-              <div data-slot="composer-footer-start" className="flex min-w-0 flex-wrap items-center gap-1">
+            // ONE line on a desktop: icons · pills · Options · (space) · hint · Send. Every pill is
+            // its own flex item (`contents`), so on a phone the pills wrap one by one instead of
+            // as a block that strands the icons above it (#composer-attach-line); the trailing
+            // group grows into whatever is left of the LAST line, which keeps Options at the
+            // pills' end and Send pinned right whether the row wrapped or not.
+            <div data-slot="composer-controls" className="flex flex-wrap items-center gap-1 gap-y-1 px-1.5 pt-1 pb-1.5 md:gap-y-1.5 md:px-2 md:pt-1.5 md:pb-2">
+              <div data-slot="composer-footer-start" className="contents">
                 {attachments ? <AttachButton disabled={disabled} onFiles={addFiles} /> : null}
+                {micControl}
                 {footerStart}
               </div>
-              <div className="ml-auto flex items-center gap-1">
-                {dictation.supported ? (
-                  <select
-                    aria-label="Dictation language"
-                    title="Dictation language"
-                    value={dictationLanguage}
-                    disabled={disabled}
-                    onChange={(e) => setDictationLanguage(e.target.value)}
-                    className="h-8 max-w-28 rounded-md border-0 bg-transparent px-1 text-xs text-muted-foreground outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 sm:max-w-40"
-                  >
-                    {dictationLanguageOptions().map((o) => (
-                      <option key={o.tag} value={o.tag} className="bg-card text-foreground">
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
-                {micControl}
-                {footerEnd ? (
-                  <div data-slot="composer-footer-end" className="flex items-center gap-1.5">
-                    {footerEnd}
-                  </div>
-                ) : null}
-                {stopControl}
-                {/* With Stop showing, Send appears only once there is something to send: an empty box
-                    over a working agent offers exactly one action. */}
-                {!stop || hasDraft ? sendControl : null}
+              <div data-slot="composer-controls-end" className="flex grow items-center gap-1">
+                {optionsControl}
+                <div className="ml-auto flex min-w-0 shrink items-center gap-1.5">
+                  {footerEnd ? (
+                    <div data-slot="composer-footer-end" className="flex min-w-0 items-center gap-1.5">
+                      {footerEnd}
+                    </div>
+                  ) : null}
+                  {stopControl}
+                  {sendHint}
+                  {/* With Stop showing, Send appears only once there is something to send: an empty box
+                      over a working agent offers exactly one action. */}
+                  {!stop || hasDraft ? sendControl : null}
+                </div>
               </div>
             </div>
           )}
@@ -987,8 +1119,8 @@ export function Composer({
           <CommandList
             data-slot="composer-menu"
             data-trigger={trigger?.trigger}
-            // Clamped to the popper's reported space so the open keyboard (collisionPadding
-            // via the shared PopoverContent) shrinks the menu instead of hiding its tail.
+            // Clamped to --radix-popover-content-available-height, the room Radix measures
+            // inside the visual viewport, so the open keyboard shrinks the menu.
             className="max-h-[min(16rem,var(--radix-popover-content-available-height))] p-1"
           >
             {candidates.length === 0 ? (
@@ -1016,7 +1148,8 @@ export function Composer({
                 >
                   <span
                     className={cn(
-                      'shrink-0 truncate',
+                      'truncate',
+                      !candidate.missingShared && 'shrink-0',
                       candidate.emphasized && 'font-semibold',
                       trigger?.trigger === '@' && 'font-mono text-xs',
                     )}
@@ -1027,6 +1160,9 @@ export function Composer({
                     <span className="min-w-0 flex-1 truncate text-xs text-soft-foreground">
                       {candidate.description}
                     </span>
+                  ) : null}
+                  {candidate.missingShared ? (
+                    <span className="shrink-0 text-xs text-warning">Shared skill missing</span>
                   ) : null}
                 </CommandItem>
               ))

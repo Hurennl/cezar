@@ -81,6 +81,15 @@ describe('the github ref-status API', () => {
     expect(issuesOnly.prs).toEqual({});
   });
 
+  it('files a number asked as an issue under what it really is', async () => {
+    // As the real `issueOrPullRequest` batch does: #128 is a PR, #142 an issue.
+    const body = await refStatus('issues=128,142');
+    if (!body.available) throw new Error('expected available');
+    expect(body.prs[128]).toBe('ready');
+    expect(body.issues[128]).toBeUndefined();
+    expect(body.issues[142]).toBe('open');
+  });
+
   it('leaves an unknown number ABSENT rather than inventing a status', async () => {
     // The distinction the chip depends on: "not found" must not be paintable as "fine".
     const body = await refStatus('prs=99999');
@@ -122,5 +131,14 @@ describe('the github ref-status API', () => {
     execFileSync('git', ['remote', 'remove', 'origin'], { cwd: repoRoot });
     expect((await apiRequest(app, '/api/v1/github/ref-status?prs=12,abc')).status).toBe(400);
     expect((await apiRequest(app, '/api/v1/github/ref-status')).status).toBe(400);
+  });
+});
+
+describe('githubReadsMocked', () => {
+  it('mocks under a plain dry run, reads for real in the trial copy, and never outside a dry run', async () => {
+    const { githubReadsMocked } = await import('./forge/github.ts');
+    expect(githubReadsMocked({ CEZ_DRY_RUN: '1' })).toBe(true);
+    expect(githubReadsMocked({ CEZ_DRY_RUN: '1', CEZ_TRIAL: '1' })).toBe(false);
+    expect(githubReadsMocked({})).toBe(false);
   });
 });
